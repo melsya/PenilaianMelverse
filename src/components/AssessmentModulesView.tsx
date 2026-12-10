@@ -989,6 +989,13 @@ export function AssessmentModulesView({
               ? 'Wali Kelas hanya dapat mengisi kehadiran (H/S/I/A). Nilai tugas mata pelajaran hanya dapat diubah oleh Guru Mata Pelajaran pengampu.'
               : subjectLockNotice
           }
+          archiveMeta={{
+            moduleKey: mode === 'assignments' && sheetMode === 'attendance' ? 'attendance' : mode,
+            subjectId,
+            classId,
+            semesterId,
+            academicYearId,
+          }}
         />
       )}
 

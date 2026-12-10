@@ -87,5 +87,6 @@ export const TAB_THEME_MAP: Record<NavTabId, TabTheme> = {
   grade_processing: FIVE_COLOR_PALETTE.gold,
   recapitulation: FIVE_COLOR_PALETTE.navy,
   reports: FIVE_COLOR_PALETTE.wood,
+  files: FIVE_COLOR_PALETTE.cyan,
   settings: FIVE_COLOR_PALETTE.crimson,
 };

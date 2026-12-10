@@ -694,6 +694,13 @@ export function DeepLearningAssessmentView({
         uploading={uploading}
         sampleRows={SAMPLE_EXAMPLES.deep_learning}
         readOnlyNotice={subjectLockNotice}
+        archiveMeta={{
+          moduleKey: 'deep_learning',
+          subjectId,
+          classId,
+          semesterId,
+          academicYearId,
+        }}
       />
 
       {notice && (

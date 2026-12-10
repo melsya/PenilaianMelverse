@@ -201,6 +201,13 @@ export function DashboardView({
         uploading={uploading}
         sampleRows={SAMPLE_EXAMPLES.dashboard_grades}
         readOnlyNotice={subjectLockNotice}
+        archiveMeta={{
+          moduleKey: 'dashboard',
+          subjectId,
+          classId,
+          semesterId,
+          academicYearId,
+        }}
       />
 
       {waNotice && (

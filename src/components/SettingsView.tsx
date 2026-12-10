@@ -13,8 +13,10 @@ import {
   RefreshCw,
   CheckCircle2,
   RotateCcw,
+  Cloud,
+  AlertTriangle,
 } from 'lucide-react';
-import { apiFetch, downloadGradesTemplateExcel } from '../utils/api';
+import { apiFetch, archiveUploadedFile, downloadGradesTemplateExcel } from '../utils/api';
 import { pickCell, pickNumCell, readSpreadsheetRows } from '../utils/excelTransfer';
 import { canEditSubject, getSubjectAccessNotice } from '../utils/permissions';
 import { SAMPLE_EXAMPLES } from '../utils/sampleExamples';
@@ -23,6 +25,7 @@ import type {
   AuditLog,
   AuthUser,
   BackupHistoryEntry,
+  CloudStorageStatus,
   SchoolSettings,
   Semester,
   Student,
@@ -80,6 +83,7 @@ export function SettingsView({
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [backupHistory, setBackupHistory] = useState<BackupHistoryEntry[]>([]);
   const [backupLocation, setBackupLocation] = useState('backups/ (Direktori cadangan terpisah)');
+  const [cloudStorage, setCloudStorage] = useState<CloudStorageStatus | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
   const [confirmRestoreId, setConfirmRestoreId] = useState<number | null>(null);
   const [students, setStudents] = useState<Student[]>([]);
@@ -101,8 +105,13 @@ export function SettingsView({
       setAuditLogs(logs);
       setStudents(studs);
       if (canViewBackupHistory) {
-        const b = await apiFetch<{ backup_location: string; history: BackupHistoryEntry[] }>('/api/backup/history');
+        const b = await apiFetch<{
+          backup_location: string;
+          cloud_storage?: CloudStorageStatus;
+          history: BackupHistoryEntry[];
+        }>('/api/backup/history');
         setBackupLocation(b.backup_location);
+        setCloudStorage(b.cloud_storage || null);
         setBackupHistory(b.history || []);
       }
       if (isAdmin) {
@@ -266,9 +275,16 @@ export function SettingsView({
           }),
         }
       );
+      void archiveUploadedFile(file, {
+        moduleKey: 'settings',
+        subjectId: importSubjId,
+        semesterId,
+        academicYearId,
+        description: 'Impor Nilai Excel dari menu Pengaturan',
+      });
       showMsg(
         true,
-        `Impor nilai Excel: ${res.updated} siswa diperbarui, ${res.duplicates.length} duplikat terdeteksi, ${res.unmatched.length} NISN tidak cocok.`
+        `Impor nilai Excel: ${res.updated} siswa diperbarui, ${res.duplicates.length} duplikat terdeteksi, ${res.unmatched.length} NISN tidak cocok. Berkas juga tersimpan di Penyimpan Berkas.`
       );
       loadAdminExtras();
     } catch (err) {
@@ -466,6 +482,23 @@ export function SettingsView({
                 Cadangan otomatis harian, pra-pembaruan, dan pra-perubahan massal tersimpan terpisah pada server di{' '}
                 <span className="font-mono font-semibold">{backupLocation}</span>.
               </p>
+              {cloudStorage?.mode === 'cloud_blob' && (
+                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center gap-2 text-[11px]">
+                  <Cloud className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>
+                    Sinkronisasi Cloud Vercel Blob aktif — seluruh perubahan data dan berkas upload bertahan lintas deployment.
+                    {cloudStorage.lastSyncedAt ? ` (Terakhir: ${cloudStorage.lastSyncedAt})` : ''}
+                  </span>
+                </div>
+              )}
+              {cloudStorage?.mode === 'ephemeral_tmp' && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 flex items-center gap-2 text-[11px]">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    Mode Vercel sementara aktif: hubungkan <span className="font-mono font-semibold">Vercel Blob Storage</span> (variabel <span className="font-mono">BLOB_READ_WRITE_TOKEN</span>) di Dashboard Vercel agar perubahan online dan arsip berkas tersimpan permanen.
+                  </span>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 {isAdmin && (
                   <button

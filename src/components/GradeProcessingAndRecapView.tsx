@@ -653,6 +653,12 @@ export function GradeProcessingAndRecapView({
             uploading={uploading}
             sampleRows={SAMPLE_EXAMPLES.grade_weights}
             readOnlyNotice={subjectLockNotice}
+            archiveMeta={{
+              moduleKey: 'grade_weights',
+              subjectId,
+              semesterId,
+              academicYearId,
+            }}
           />
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <form
@@ -844,6 +850,13 @@ export function GradeProcessingAndRecapView({
             uploading={uploading}
             sampleRows={SAMPLE_EXAMPLES.recapitulation}
             readOnlyNotice={subjectLockNotice}
+            archiveMeta={{
+              moduleKey: 'recapitulation',
+              subjectId,
+              classId,
+              semesterId,
+              academicYearId,
+            }}
           />
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden print-container">
           <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 no-print">

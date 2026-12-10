@@ -112,6 +112,76 @@ export function formatScore(val: number | null | undefined): string {
   return Number(val).toFixed(2);
 }
 
+export async function fileToBase64(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+export async function archiveUploadedFile(
+  file: File,
+  meta: {
+    moduleKey: string;
+    title?: string;
+    description?: string;
+    subjectId?: number | null;
+    classId?: number | null;
+    semesterId?: number | null;
+    academicYearId?: number | null;
+  }
+): Promise<{ saved: boolean; error?: string }> {
+  try {
+    if (file.size > 5 * 1024 * 1024) {
+      return { saved: false, error: 'Ukuran berkas melebihi 5 MB untuk arsip server.' };
+    }
+    const content_base64 = await fileToBase64(file);
+    await apiFetch('/api/files', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: meta.title || file.name,
+        file_name: file.name,
+        mime_type: file.type || 'application/octet-stream',
+        module_key: meta.moduleKey,
+        subject_id: meta.subjectId ?? null,
+        class_id: meta.classId ?? null,
+        semester_id: meta.semesterId ?? null,
+        academic_year_id: meta.academicYearId ?? null,
+        description: meta.description || `Diunggah melalui modul ${meta.moduleKey}`,
+        content_base64,
+      }),
+    });
+    return { saved: true };
+  } catch (err) {
+    return { saved: false, error: (err as Error).message };
+  }
+}
+
+export async function downloadAuthenticatedFile(url: string, fallbackName: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (inMemoryToken) {
+    headers['Authorization'] = `Bearer ${inMemoryToken}`;
+  }
+  const res = await fetch(url, { headers });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    throw new Error(errBody.error || 'Gagal mengunduh berkas.');
+  }
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+}
+
 export function downloadExcelSheet(filename: string, sheetName: string, rows: Record<string, unknown>[]) {
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();

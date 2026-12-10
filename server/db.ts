@@ -26,10 +26,49 @@ if (isVercel && !fs.existsSync(dbPath)) {
   }
 }
 
-export const db = new Database(dbPath);
+let activeDb = new Database(dbPath);
+activeDb.pragma('journal_mode = WAL');
+activeDb.pragma('foreign_keys = ON');
 
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+export const db = new Proxy({} as Database.Database, {
+  get(_target, prop) {
+    const val = (activeDb as unknown as Record<PropertyKey, unknown>)[prop];
+    return typeof val === 'function' ? (val as (...args: unknown[]) => unknown).bind(activeDb) : val;
+  },
+});
+
+export function getDbFilePath(): string {
+  return dbPath;
+}
+
+export function getBundledDbFilePath(): string {
+  return path.join(bundledDataDir, 'melverse.db');
+}
+
+export function replaceActiveDbFromBuffer(buffer: Buffer): void {
+  try {
+    activeDb.close();
+  } catch {
+    // Ignore close errors if already closed
+  }
+  for (const suffix of ['-wal', '-shm']) {
+    const sideFile = dbPath + suffix;
+    if (fs.existsSync(sideFile)) {
+      fs.unlinkSync(sideFile);
+    }
+  }
+  const tmpWrite = `${dbPath}.dl.tmp`;
+  fs.writeFileSync(tmpWrite, buffer);
+  fs.renameSync(tmpWrite, dbPath);
+
+  activeDb = new Database(dbPath);
+  activeDb.pragma('journal_mode = WAL');
+  activeDb.pragma('foreign_keys = ON');
+}
+
+export async function backupActiveDbToFile(destPath: string): Promise<void> {
+  await activeDb.backup(destPath);
+}
 
 export function initSchema(): void {
   db.exec(`
@@ -532,5 +571,24 @@ export function initSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_deep_learning_lookup ON deep_learning_assessments(subject_id, semester_id, academic_year_id, student_id);
     CREATE INDEX IF NOT EXISTS idx_grade_publications_lookup ON grade_publications(subject_id, class_id, semester_id, academic_year_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS uploaded_files (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      module_key TEXT NOT NULL DEFAULT 'documents',
+      subject_id INTEGER,
+      class_id INTEGER,
+      semester_id INTEGER,
+      academic_year_id INTEGER,
+      description TEXT DEFAULT '',
+      shared_with_students INTEGER NOT NULL DEFAULT 0,
+      uploaded_by_user_id INTEGER,
+      uploaded_by_name TEXT NOT NULL DEFAULT '',
+      content_base64 TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 }

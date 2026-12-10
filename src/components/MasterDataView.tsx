@@ -376,6 +376,12 @@ export function MasterDataView({
               canUpload={user.role === 'admin'}
               uploading={uploadingFile}
               sampleRows={SAMPLE_EXAMPLES.students}
+              archiveMeta={{
+                moduleKey: 'students',
+                classId: filterClassId ? Number(filterClassId) : null,
+                semesterId,
+                academicYearId,
+              }}
             />
           </div>
 
@@ -585,6 +591,11 @@ export function MasterDataView({
               canUpload={user.role === 'admin'}
               uploading={uploadingFile}
               sampleRows={SAMPLE_EXAMPLES.teachers}
+              archiveMeta={{
+                moduleKey: 'teachers',
+                semesterId,
+                academicYearId,
+              }}
             />
           </div>
           <div className="overflow-x-auto">
@@ -697,6 +708,11 @@ export function MasterDataView({
               canUpload={user.role === 'admin'}
               uploading={uploadingFile}
               sampleRows={SAMPLE_EXAMPLES.classes}
+              archiveMeta={{
+                moduleKey: 'classes',
+                semesterId,
+                academicYearId,
+              }}
             />
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 p-5">
@@ -772,6 +788,11 @@ export function MasterDataView({
                   ? 'Guru mata pelajaran hanya dapat mengubah KKTP & detail pada mata pelajaran yang diampu.'
                   : null
               }
+              archiveMeta={{
+                moduleKey: 'subjects',
+                semesterId,
+                academicYearId,
+              }}
             />
           </div>
           <div className="overflow-x-auto">

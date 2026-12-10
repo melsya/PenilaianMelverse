@@ -37,6 +37,7 @@ export const BACKUP_TABLES = [
   'whatsapp_notifications',
   'monthly_report_schedules',
   'school_settings',
+  'uploaded_files',
 ] as const;
 
 export function ensureBackupDirs(): void {

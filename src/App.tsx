@@ -22,6 +22,7 @@ import {
   Target,
   Clock,
   ShieldAlert,
+  FolderArchive,
 } from 'lucide-react';
 import { apiFetch, flushAllAutoSaves, logoutSession, onUnauthorized } from './utils/api';
 import { TAB_THEME_MAP } from './utils/tabThemes';
@@ -33,6 +34,7 @@ import { AssessmentModulesView } from './components/AssessmentModulesView';
 import { DeepLearningAssessmentView } from './components/DeepLearningAssessmentView';
 import { GradeProcessingAndRecapView } from './components/GradeProcessingAndRecapView';
 import { ReportsAndWhatsappView } from './components/ReportsAndWhatsappView';
+import { FileStorageView } from './components/FileStorageView';
 import { SettingsView } from './components/SettingsView';
 import { StudentProfileModal } from './components/StudentProfileModal';
 import { StudentPortalView } from './components/StudentPortalView';
@@ -72,6 +74,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'grade_processing', label: 'Pengolahan Nilai', icon: SlidersHorizontal, roles: ['admin', 'guru'] },
   { id: 'recapitulation', label: 'Rekapitulasi', icon: Table2, roles: ['admin', 'guru', 'wali_kelas', 'kepala_sekolah'] },
   { id: 'reports', label: 'Laporan', icon: FileText, roles: ['admin', 'guru', 'wali_kelas', 'kepala_sekolah'] },
+  { id: 'files', label: 'Penyimpan Berkas', icon: FolderArchive, roles: ['admin', 'guru', 'wali_kelas', 'kepala_sekolah'] },
   { id: 'settings', label: 'Pengaturan', icon: Settings, roles: ['admin', 'guru', 'wali_kelas', 'kepala_sekolah'] },
 ];
 
@@ -703,6 +706,16 @@ export default function App() {
               onSelectSubject={setSubjectId}
               onSelectClass={setClassId}
               onOpenProfile={(sid) => setProfileStudentId(sid)}
+            />
+          )}
+
+          {activeTab === 'files' && (
+            <FileStorageView
+              user={user}
+              subjects={boot.subjects}
+              classes={boot.classes}
+              semesterId={semesterId}
+              academicYearId={academicYearId}
             />
           )}
 

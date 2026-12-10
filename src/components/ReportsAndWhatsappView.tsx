@@ -339,6 +339,13 @@ export function ReportsAndWhatsappView({
         uploading={uploading}
         sampleRows={SAMPLE_EXAMPLES.reports_contacts}
         readOnlyNotice={subjectLockNotice}
+        archiveMeta={{
+          moduleKey: 'reports',
+          subjectId,
+          classId,
+          semesterId,
+          academicYearId,
+        }}
       />
 
       {banner && (

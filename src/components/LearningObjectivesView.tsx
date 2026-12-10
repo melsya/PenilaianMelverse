@@ -370,6 +370,13 @@ export function LearningObjectivesView({
         uploading={uploading}
         sampleRows={SAMPLE_EXAMPLES.learning_objectives}
         readOnlyNotice={subjectLockNotice}
+        archiveMeta={{
+          moduleKey: 'learning_objectives',
+          subjectId,
+          classId,
+          semesterId,
+          academicYearId,
+        }}
       />
 
       {banner && (

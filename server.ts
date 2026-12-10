@@ -35,44 +35,98 @@ import {
   recalculateAllForSubject,
   recalculateStudentFinalGrade,
 } from './server/gradeEngine.ts';
+import {
+  getCloudStorageStatus,
+  hasCloudBlobSync,
+  hydrateCloudDatabaseIfNeeded,
+  refreshCloudDatabaseIfStale,
+  syncCloudDatabaseNow,
+} from './server/cloudStorage.ts';
 import type { UserRole } from './src/types/melverse.ts';
 
-initSchema();
-seedIfEmpty();
-syncOfficialSubjects();
-syncOfficialRoster();
-syncTeacherAndStudentAccounts();
-ensureDeepLearningSeededIfEmpty();
+let initPromise: Promise<void> | null = null;
+let appInitialized = false;
 
-// Idempotent startup check: ensure all existing grade/assessment rows stay aligned with each student's current class_id without deleting any scores
-{
-  const syncTables = [
-    'assignments',
-    'initial_assessments',
-    'critical_thinking',
-    'daily_tests',
-    'midterm_scores',
-    'final_assessments',
-    'final_grades',
-    'deep_learning_assessments',
-    'deep_learning_observations',
-  ];
-  const repairTx = db.transaction(() => {
-    for (const tbl of syncTables) {
-      db.prepare(
-        `UPDATE ${tbl}
-         SET class_id = (SELECT s.class_id FROM students s WHERE s.id = ${tbl}.student_id)
-         WHERE EXISTS (SELECT 1 FROM students s WHERE s.id = ${tbl}.student_id AND s.class_id != ${tbl}.class_id)`
-      ).run();
+async function ensureAppInitialized(): Promise<void> {
+  if (appInitialized) return;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    const hydrated = await hydrateCloudDatabaseIfNeeded();
+    initSchema();
+    seedIfEmpty();
+    syncOfficialSubjects();
+    syncOfficialRoster();
+    syncTeacherAndStudentAccounts();
+    ensureDeepLearningSeededIfEmpty();
+
+    // Idempotent startup check: ensure all existing grade/assessment rows stay aligned with each student's current class_id without deleting any scores
+    const syncTables = [
+      'assignments',
+      'initial_assessments',
+      'critical_thinking',
+      'daily_tests',
+      'midterm_scores',
+      'final_assessments',
+      'final_grades',
+      'deep_learning_assessments',
+      'deep_learning_observations',
+    ];
+    const repairTx = db.transaction(() => {
+      for (const tbl of syncTables) {
+        db.prepare(
+          `UPDATE ${tbl}
+           SET class_id = (SELECT s.class_id FROM students s WHERE s.id = ${tbl}.student_id)
+           WHERE EXISTS (SELECT 1 FROM students s WHERE s.id = ${tbl}.student_id AND s.class_id != ${tbl}.class_id)`
+        ).run();
+      }
+    });
+    repairTx();
+
+    ensureStartupBackups();
+
+    if (hasCloudBlobSync() && !hydrated.found) {
+      await syncCloudDatabaseNow();
     }
+    appInitialized = true;
+  })().catch((err) => {
+    initPromise = null;
+    throw err;
   });
-  repairTx();
+
+  return initPromise;
 }
 
-ensureStartupBackups();
-
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '15mb' }));
+
+// Ensure DB & cloud storage are hydrated before any API route and sync mutations to Vercel Blob when configured
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureAppInitialized();
+    if (req.method === 'GET' && req.path !== '/health') {
+      await refreshCloudDatabaseIfStale();
+    }
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && hasCloudBlobSync()) {
+      const origJson = res.json.bind(res);
+      let synced = false;
+      res.json = ((body: unknown) => {
+        if (!synced && res.statusCode < 400) {
+          synced = true;
+          syncCloudDatabaseNow()
+            .catch((err) => console.error('[CloudSync] Post-mutation sync error:', err))
+            .finally(() => origJson(body));
+          return res;
+        }
+        return origJson(body);
+      }) as typeof res.json;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 function assertTeacherSubjectAccess(req: AuthedRequest, res: express.Response, subjectId: number): boolean {
   if (!req.user) {
@@ -4467,10 +4521,355 @@ app.put('/api/settings', authMiddleware, requireRole('admin'), (req: AuthedReque
   res.json({ success: true });
 });
 
+app.get('/api/storage/status', authMiddleware, requireRole('admin', 'guru', 'wali_kelas', 'kepala_sekolah'), (_req, res) => {
+  res.json(getCloudStorageStatus());
+});
+
+// ==================== PERSISTENT UPLOADED FILE REPOSITORY ====================
+
+const ALLOWED_FILE_EXTS = new Set([
+  '.xlsx',
+  '.xls',
+  '.csv',
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.ppt',
+  '.pptx',
+  '.txt',
+  '.png',
+  '.jpg',
+  '.jpeg',
+]);
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB per file
+
+function sanitizeStoredFileName(raw: string): string {
+  const base = path.basename(String(raw || 'berkas.xlsx').replace(/[/\\]+/g, '_')).trim();
+  const clean = base.replace(/[^\w.\- ()]/g, '_').slice(0, 140);
+  return clean || 'berkas_melverse.xlsx';
+}
+
+app.get('/api/files', authMiddleware, requireRole('admin', 'guru', 'wali_kelas', 'kepala_sekolah'), (req, res) => {
+  const moduleKey = typeof req.query.module_key === 'string' ? req.query.module_key.trim() : '';
+  const subjectId = req.query.subject_id ? Number(req.query.subject_id) : 0;
+  const classId = req.query.class_id ? Number(req.query.class_id) : 0;
+  const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+
+  let sql = `SELECT uf.id, uf.title, uf.file_name, uf.mime_type, uf.size_bytes, uf.module_key,
+      uf.subject_id, uf.class_id, uf.semester_id, uf.academic_year_id,
+      uf.description, uf.shared_with_students, uf.uploaded_by_user_id, uf.uploaded_by_name,
+      uf.created_at, uf.updated_at,
+      sub.name as subject_name, c.name as class_name
+    FROM uploaded_files uf
+    LEFT JOIN subjects sub ON uf.subject_id = sub.id
+    LEFT JOIN classes c ON uf.class_id = c.id
+    WHERE 1=1`;
+  const params: (string | number)[] = [];
+
+  if (moduleKey) {
+    sql += ` AND uf.module_key = ?`;
+    params.push(moduleKey);
+  }
+  if (subjectId) {
+    sql += ` AND uf.subject_id = ?`;
+    params.push(subjectId);
+  }
+  if (classId) {
+    sql += ` AND uf.class_id = ?`;
+    params.push(classId);
+  }
+  if (search) {
+    sql += ` AND (uf.title LIKE ? OR uf.file_name LIKE ? OR uf.description LIKE ? OR uf.uploaded_by_name LIKE ?)`;
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+  }
+
+  sql += ` ORDER BY uf.updated_at DESC, uf.id DESC LIMIT 300`;
+  const files = db.prepare(sql).all(...params);
+  res.json({
+    files,
+    storage_status: getCloudStorageStatus(),
+  });
+});
+
+app.post('/api/files', authMiddleware, requireRole('admin', 'guru', 'wali_kelas'), (req: AuthedRequest, res) => {
+  const {
+    title,
+    file_name,
+    mime_type,
+    module_key,
+    subject_id,
+    class_id,
+    semester_id,
+    academic_year_id,
+    description,
+    shared_with_students,
+    content_base64,
+  } = req.body as {
+    title?: string;
+    file_name?: string;
+    mime_type?: string;
+    module_key?: string;
+    subject_id?: number | null;
+    class_id?: number | null;
+    semester_id?: number | null;
+    academic_year_id?: number | null;
+    description?: string;
+    shared_with_students?: boolean | number;
+    content_base64?: string;
+  };
+
+  if (!file_name || !content_base64) {
+    res.status(400).json({ error: 'Berkas dan isi berkas wajib disertakan.' });
+    return;
+  }
+
+  const safeName = sanitizeStoredFileName(file_name);
+  const ext = path.extname(safeName).toLowerCase();
+  if (!ALLOWED_FILE_EXTS.has(ext)) {
+    res.status(400).json({
+      error: `Format berkas ${ext || '(tanpa ekstensi)'} tidak diizinkan. Gunakan Excel, CSV, PDF, Word, PPT, TXT, atau PNG/JPG.`,
+    });
+    return;
+  }
+
+  const cleanBase64 = String(content_base64).replace(/^data:[^;]+;base64,/, '').trim();
+  const buf = Buffer.from(cleanBase64, 'base64');
+  if (!buf.length) {
+    res.status(400).json({ error: 'Isi berkas kosong atau rusak.' });
+    return;
+  }
+  if (buf.length > MAX_UPLOAD_BYTES) {
+    res.status(400).json({ error: 'Ukuran berkas melebihi batas maksimal 5 MB per berkas.' });
+    return;
+  }
+
+  const subjIdNum = subject_id ? Number(subject_id) : null;
+  if (subjIdNum && !assertTeacherSubjectAccess(req, res, subjIdNum)) return;
+
+  const cleanTitle = String(title || safeName).trim() || safeName;
+  const info = db
+    .prepare(
+      `INSERT INTO uploaded_files (
+        title, file_name, mime_type, size_bytes, module_key,
+        subject_id, class_id, semester_id, academic_year_id,
+        description, shared_with_students, uploaded_by_user_id, uploaded_by_name, content_base64,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+    )
+    .run(
+      cleanTitle,
+      safeName,
+      String(mime_type || 'application/octet-stream').slice(0, 120),
+      buf.length,
+      String(module_key || 'documents').trim() || 'documents',
+      subjIdNum,
+      class_id ? Number(class_id) : null,
+      semester_id ? Number(semester_id) : null,
+      academic_year_id ? Number(academic_year_id) : null,
+      String(description || '').trim(),
+      shared_with_students ? 1 : 0,
+      req.user?.id ?? null,
+      req.user?.full_name || req.user?.username || 'Pengguna',
+      cleanBase64
+    );
+
+  const created = db
+    .prepare(
+      `SELECT uf.id, uf.title, uf.file_name, uf.mime_type, uf.size_bytes, uf.module_key,
+        uf.subject_id, uf.class_id, uf.semester_id, uf.academic_year_id,
+        uf.description, uf.shared_with_students, uf.uploaded_by_user_id, uf.uploaded_by_name,
+        uf.created_at, uf.updated_at,
+        sub.name as subject_name, c.name as class_name
+       FROM uploaded_files uf
+       LEFT JOIN subjects sub ON uf.subject_id = sub.id
+       LEFT JOIN classes c ON uf.class_id = c.id
+       WHERE uf.id = ?`
+    )
+    .get(Number(info.lastInsertRowid));
+
+  logAudit(req.user, 'UPLOAD_FILE', 'uploaded_files', Number(info.lastInsertRowid), null, { title: cleanTitle, file_name: safeName, size_bytes: buf.length }, `Simpan berkas ${safeName} (${cleanTitle})`);
+  res.json({ success: true, file: created });
+});
+
+app.patch('/api/files/:id', authMiddleware, requireRole('admin', 'guru', 'wali_kelas'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = db
+    .prepare(`SELECT id, title, file_name, mime_type, size_bytes, module_key, subject_id, class_id, description, uploaded_by_user_id FROM uploaded_files WHERE id = ?`)
+    .get(id) as
+    | {
+        id: number;
+        title: string;
+        file_name: string;
+        mime_type: string;
+        size_bytes: number;
+        module_key: string;
+        subject_id: number | null;
+        class_id: number | null;
+        description: string;
+        uploaded_by_user_id: number | null;
+      }
+    | undefined;
+
+  if (!existing) {
+    res.status(404).json({ error: 'Berkas tidak ditemukan.' });
+    return;
+  }
+
+  if (req.user?.role === 'guru') {
+    const allowedSubjects = req.user.subject_ids || [];
+    const ownsFile = existing.uploaded_by_user_id === req.user.id;
+    const ownsSubject = existing.subject_id ? allowedSubjects.includes(existing.subject_id) : false;
+    if (!ownsFile && !ownsSubject) {
+      res.status(403).json({ error: 'Akses ditolak: Anda hanya dapat mengedit berkas milik Anda atau mata pelajaran yang Anda ampu.' });
+      return;
+    }
+  } else if (req.user?.role === 'wali_kelas' && existing.uploaded_by_user_id !== req.user.id) {
+    res.status(403).json({ error: 'Akses ditolak: Anda hanya dapat mengedit berkas yang Anda unggah.' });
+    return;
+  }
+
+  const { title, module_key, subject_id, class_id, description, shared_with_students, file_name, mime_type, content_base64 } = req.body as {
+    title?: string;
+    module_key?: string;
+    subject_id?: number | null;
+    class_id?: number | null;
+    description?: string;
+    shared_with_students?: boolean | number;
+    file_name?: string;
+    mime_type?: string;
+    content_base64?: string;
+  };
+
+  const nextSubjId = subject_id !== undefined ? (subject_id ? Number(subject_id) : null) : existing.subject_id;
+  if (nextSubjId && req.user?.role === 'guru' && !(req.user.subject_ids || []).includes(nextSubjId)) {
+    res.status(403).json({ error: 'Akses ditolak: Mata pelajaran tujuan tidak termasuk mata pelajaran yang Anda ampu.' });
+    return;
+  }
+
+  let nextFileName = existing.file_name;
+  let nextMimeType = existing.mime_type;
+  let nextSizeBytes = existing.size_bytes;
+  let nextBase64: string | null = null;
+
+  if (content_base64 && file_name) {
+    const safeName = sanitizeStoredFileName(file_name);
+    const ext = path.extname(safeName).toLowerCase();
+    if (!ALLOWED_FILE_EXTS.has(ext)) {
+      res.status(400).json({ error: `Format berkas ${ext || '(tanpa ekstensi)'} tidak diizinkan.` });
+      return;
+    }
+    const cleanB64 = String(content_base64).replace(/^data:[^;]+;base64,/, '').trim();
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (!buf.length || buf.length > MAX_UPLOAD_BYTES) {
+      res.status(400).json({ error: 'Isi berkas pengganti kosong atau melebihi batas 5 MB.' });
+      return;
+    }
+    nextFileName = safeName;
+    nextMimeType = String(mime_type || 'application/octet-stream').slice(0, 120);
+    nextSizeBytes = buf.length;
+    nextBase64 = cleanB64;
+  }
+
+  const nextTitle = title !== undefined ? String(title).trim() || nextFileName : existing.title;
+  const nextModule = module_key !== undefined ? String(module_key).trim() || 'documents' : existing.module_key;
+  const nextClassId = class_id !== undefined ? (class_id ? Number(class_id) : null) : existing.class_id;
+  const nextDesc = description !== undefined ? String(description).trim() : existing.description;
+  const nextShared = shared_with_students !== undefined ? (shared_with_students ? 1 : 0) : 0;
+
+  if (nextBase64 !== null) {
+    db.prepare(
+      `UPDATE uploaded_files
+       SET title = ?, file_name = ?, mime_type = ?, size_bytes = ?, module_key = ?,
+           subject_id = ?, class_id = ?, description = ?, shared_with_students = ?,
+           content_base64 = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextTitle, nextFileName, nextMimeType, nextSizeBytes, nextModule, nextSubjId, nextClassId, nextDesc, nextShared, nextBase64, id);
+  } else {
+    db.prepare(
+      `UPDATE uploaded_files
+       SET title = ?, module_key = ?, subject_id = ?, class_id = ?, description = ?,
+           shared_with_students = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(nextTitle, nextModule, nextSubjId, nextClassId, nextDesc, nextShared, id);
+  }
+
+  const updated = db
+    .prepare(
+      `SELECT uf.id, uf.title, uf.file_name, uf.mime_type, uf.size_bytes, uf.module_key,
+        uf.subject_id, uf.class_id, uf.semester_id, uf.academic_year_id,
+        uf.description, uf.shared_with_students, uf.uploaded_by_user_id, uf.uploaded_by_name,
+        uf.created_at, uf.updated_at,
+        sub.name as subject_name, c.name as class_name
+       FROM uploaded_files uf
+       LEFT JOIN subjects sub ON uf.subject_id = sub.id
+       LEFT JOIN classes c ON uf.class_id = c.id
+       WHERE uf.id = ?`
+    )
+    .get(id);
+
+  logAudit(req.user, 'EDIT_FILE', 'uploaded_files', id, { title: existing.title, file_name: existing.file_name }, { title: nextTitle, file_name: nextFileName }, `Edit berkas ${nextFileName}`);
+  res.json({ success: true, file: updated });
+});
+
+app.get('/api/files/:id/download', authMiddleware, requireRole('admin', 'guru', 'wali_kelas', 'kepala_sekolah'), (req, res) => {
+  const id = Number(req.params.id);
+  const row = db
+    .prepare(`SELECT file_name, mime_type, content_base64 FROM uploaded_files WHERE id = ?`)
+    .get(id) as { file_name: string; mime_type: string; content_base64: string } | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: 'Berkas tidak ditemukan.' });
+    return;
+  }
+
+  const buf = Buffer.from(row.content_base64, 'base64');
+  const safeName = sanitizeStoredFileName(row.file_name);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Type', row.mime_type || 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+  res.send(buf);
+});
+
+app.delete('/api/files/:id', authMiddleware, requireRole('admin', 'guru', 'wali_kelas'), (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = db
+    .prepare(`SELECT id, title, file_name, subject_id, uploaded_by_user_id FROM uploaded_files WHERE id = ?`)
+    .get(id) as { id: number; title: string; file_name: string; subject_id: number | null; uploaded_by_user_id: number | null } | undefined;
+
+  if (!existing) {
+    res.status(404).json({ error: 'Berkas tidak ditemukan.' });
+    return;
+  }
+
+  if (req.user?.role === 'guru') {
+    const allowedSubjects = req.user.subject_ids || [];
+    const ownsFile = existing.uploaded_by_user_id === req.user.id;
+    const ownsSubject = existing.subject_id ? allowedSubjects.includes(existing.subject_id) : false;
+    if (!ownsFile && !ownsSubject) {
+      res.status(403).json({ error: 'Akses ditolak: Anda hanya dapat menghapus berkas milik Anda atau mata pelajaran yang Anda ampu.' });
+      return;
+    }
+  } else if (req.user?.role === 'wali_kelas' && existing.uploaded_by_user_id !== req.user.id) {
+    res.status(403).json({ error: 'Akses ditolak: Anda hanya dapat menghapus berkas yang Anda unggah.' });
+    return;
+  }
+
+  db.prepare(`DELETE FROM uploaded_files WHERE id = ?`).run(id);
+  logAudit(req.user, 'DELETE_FILE', 'uploaded_files', id, existing, null, `Hapus berkas ${existing.file_name}`);
+  res.json({ success: true });
+});
+
 app.get('/api/backup/history', authMiddleware, requireRole('admin', 'kepala_sekolah'), (_req, res) => {
   const history = db.prepare(`SELECT * FROM backup_history ORDER BY id DESC LIMIT 100`).all();
+  const cloud = getCloudStorageStatus();
   res.json({
-    backup_location: 'backups/ (Direktori cadangan terpisah dari basis data utama)',
+    backup_location:
+      cloud.mode === 'cloud_blob'
+        ? 'Vercel Blob Cloud Storage + /tmp/melverse-backups'
+        : cloud.mode === 'ephemeral_tmp'
+        ? '/tmp/melverse-backups (Sementara — aktifkan BLOB_READ_WRITE_TOKEN untuk permanen)'
+        : 'backups/ (Direktori cadangan terpisah dari basis data utama)',
+    cloud_storage: cloud,
     history,
   });
 });
@@ -4539,6 +4938,7 @@ app.post('/api/backup/restore', authMiddleware, requireRole('admin'), (req: Auth
 // ==================== VITE / STATIC SERVING ====================
 
 async function startServer() {
+  await ensureAppInitialized();
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(process.cwd(), 'dist'));
 
   if (!isProd) {

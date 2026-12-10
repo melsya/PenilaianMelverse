@@ -1,6 +1,17 @@
 import React, { useState } from 'react';
-import { Download, Upload, FileSpreadsheet, Eye, ChevronUp, Lock } from 'lucide-react';
+import { Download, Upload, FileSpreadsheet, Eye, ChevronUp, Lock, CheckCircle2 } from 'lucide-react';
+import { archiveUploadedFile } from '../utils/api';
 import type { SampleRow } from '../utils/sampleExamples';
+
+export interface FileArchiveMeta {
+  moduleKey: string;
+  title?: string;
+  description?: string;
+  subjectId?: number | null;
+  classId?: number | null;
+  semesterId?: number | null;
+  academicYearId?: number | null;
+}
 
 export function FileTransferBar({
   title,
@@ -13,6 +24,7 @@ export function FileTransferBar({
   uploading = false,
   sampleRows,
   readOnlyNotice,
+  archiveMeta,
 }: {
   title: string;
   formatHint: string;
@@ -24,9 +36,33 @@ export function FileTransferBar({
   uploading?: boolean;
   sampleRows?: SampleRow[];
   readOnlyNotice?: string | null;
+  archiveMeta?: FileArchiveMeta;
 }) {
   const [showSample, setShowSample] = useState(false);
+  const [archiveNotice, setArchiveNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const sampleHeaders = sampleRows && sampleRows.length > 0 ? Object.keys(sampleRows[0]) : [];
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && archiveMeta) {
+      void archiveUploadedFile(file, archiveMeta).then((res) => {
+        if (res.saved) {
+          setArchiveNotice({
+            ok: true,
+            text: `Berkas "${file.name}" juga disimpan permanen ke Penyimpan Berkas.`,
+          });
+        } else if (res.error) {
+          setArchiveNotice({
+            ok: false,
+            text: `Data diproses, namun arsip berkas belum tersimpan: ${res.error}`,
+          });
+        }
+      });
+    }
+    if (onUploadFile) {
+      onUploadFile(e);
+    }
+  };
 
   return (
     <div className="bg-white/95 border border-slate-200 rounded-xl px-4 py-3 space-y-3 no-print">
@@ -70,13 +106,35 @@ export function FileTransferBar({
                 type="file"
                 accept=".xlsx,.xls,.csv"
                 disabled={uploading}
-                onChange={onUploadFile}
+                onChange={handleFileInputChange}
                 className="hidden"
               />
             </label>
           )}
         </div>
       </div>
+
+      {archiveNotice && (
+        <div
+          className={`px-3 py-2 rounded-lg border text-[11px] font-medium flex items-center justify-between gap-2 ${
+            archiveNotice.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <span className="flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            {archiveNotice.text}
+          </span>
+          <button
+            type="button"
+            onClick={() => setArchiveNotice(null)}
+            className="text-[10px] underline shrink-0"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
 
       {readOnlyNotice && (
         <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center gap-2">
@@ -119,3 +177,4 @@ export function FileTransferBar({
     </div>
   );
 }
+

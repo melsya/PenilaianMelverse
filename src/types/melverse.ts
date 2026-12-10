@@ -17,6 +17,7 @@ export type NavTabId =
   | 'grade_processing'
   | 'recapitulation'
   | 'reports'
+  | 'files'
   | 'settings';
 
 export interface AuthUser {
@@ -484,4 +485,31 @@ export interface BackupHistoryEntry {
   created_at: string;
 }
 
+export interface CloudStorageStatus {
+  isVercel: boolean;
+  hasBlobToken: boolean;
+  mode: 'cloud_blob' | 'local_disk' | 'ephemeral_tmp';
+  lastSyncedAt: string;
+  lastError: string;
+}
 
+export interface UploadedFileRecord {
+  id: number;
+  title: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  module_key: string;
+  subject_id: number | null;
+  class_id: number | null;
+  semester_id: number | null;
+  academic_year_id: number | null;
+  description: string;
+  shared_with_students: number;
+  uploaded_by_user_id: number | null;
+  uploaded_by_name: string;
+  created_at: string;
+  updated_at: string;
+  subject_name?: string | null;
+  class_name?: string | null;
+}
